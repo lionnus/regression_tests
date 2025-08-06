@@ -48,9 +48,11 @@ typedef neureka_task_flag_e nnx_task_flag_e;
 #define nnx_task_set_weight_offset neureka_task_set_weight_offset
 #define nnx_task_set_weight_source neureka_task_set_weight_source
 #define nnx_task_set_activation_prefetch neureka_task_set_activation_prefetch
+#define nnx_task_set_ppolyapprox neureka_task_set_ppolyapprox
 #define nnx_task_set_dims neureka_task_set_dims
 #define nnx_task_set_ptrs_conv neureka_task_set_ptrs_conv
 #define nnx_task_set_ptrs_norm_quant neureka_task_set_ptrs_norm_quant
+#define nnx_task_set_ptrs_norm_quant2 neureka_task_set_ptrs_norm_quant2
 
 #define nnx_bsp_get_dev neureka_testbench_get_dev
 
@@ -67,8 +69,14 @@ typedef neureka_task_flag_e nnx_task_flag_e;
 #include "output.h"
 #include "scale.h"
 #include "weight.h"
+#if POLYAPPROX_DEGREE > 0
+#include "bias2.h"
+#include "scale2.h"
+#include "ppolyapprox.h"
+#endif // POLYAPPROX_DEGREE > 0
 
-static void task_prepare(nnx_task_t *task) {
+static void task_prepare(nnx_task_t *task)
+{
   nnx_task_init(task);
   nnx_task_set_op_to_conv(task, WEIGHT_HEIGHT, GROUPS > 1);
   nnx_task_set_bits(task, INPUT_BITS, OUTPUT_BITS, WEIGHT_BITS);
@@ -86,6 +94,25 @@ static void task_prepare(nnx_task_t *task) {
   neureka_task_set_input_signed(task);
 #else
   neureka_task_set_input_unsigned(task);
+#endif
+
+#if POLYAPPROX_DEGREE > 0
+// Set piecewise polynomial approximation parameters
+// nr_active_parts: number of segments in the piecewise polynomial (minus 1)
+// mul_bitwidth: multiplication bitwidth (0=8bit, 1=16bit, 2=32bit)
+// add_bitwidth: addition bitwidth (0=8bit, 1=16bit, 2=32bit)
+// degree: polynomial degree for each segment (0=none, 1=linear, 2=quadratic)
+#ifndef PPOLYAPPROX_NR_PARTS
+#define PPOLYAPPROX_NR_PARTS 16 // Default 16 segments
+#endif
+#ifndef PPOLYAPPROX_MUL_BW
+#define PPOLYAPPROX_MUL_BW 1 // Default 16-bit multiplication
+#endif
+#ifndef PPOLYAPPROX_ADD_BW
+#define PPOLYAPPROX_ADD_BW 1 // Default 16-bit addition
+#endif
+  nnx_task_set_ppolyapprox(task, (uint32_t)ppolyapprox, PPOLYAPPROX_NR_PARTS - 1,
+                           PPOLYAPPROX_MUL_BW, PPOLYAPPROX_ADD_BW, POLYAPPROX_DEGREE);
 #endif
 
   const uint32_t w_in_stride = INPUT_CHANNEL * INPUT_BITS / 8;
@@ -125,6 +152,11 @@ static void task_prepare(nnx_task_t *task) {
 
   nnx_task_set_norm_quant(task,
                           (nnx_quant_t){.shift_amount = OUTSHIFT,
+#ifdef OUTSHIFT2
+                                        .shift_amount2 = OUTSHIFT2,
+#else
+                                        .shift_amount2 = 0,
+#endif
                                         .function = quant_function,
                                         .flag_rounding = nnxTaskFlagFalse},
                           (nnx_norm_t){.mode = normMode,
@@ -132,10 +164,16 @@ static void task_prepare(nnx_task_t *task) {
                                        .flag_shift = nnxTaskFlagFalse});
 
   nnx_task_set_ptrs_norm_quant(task, (uint32_t)scale, NULL, bias_ptr);
+// Second Normquant phase after polynomial approximation uses same parameters, but different pointer
+#if POLYAPPROX_DEGREE > 0
+  const uint32_t bias2_ptr = (uint32_t)(HAS_BIAS ? bias2 : NULL);
+  nnx_task_set_ptrs_norm_quant2(task, (uint32_t)scale2, NULL, (uint32_t)bias2_ptr);
+#endif // POLYAPPROX_DEGREE > 0
 #endif // HAS_NORM_QUANT
 }
 
-static void task_execute(nnx_task_t *task) {
+static void task_execute(nnx_task_t *task)
+{
   nnx_dev_t *dev = nnx_bsp_get_dev();
 
   nnx_bsp_conf_t conf = {.max_stall = 8};
@@ -158,10 +196,10 @@ static void task_execute(nnx_task_t *task) {
   nnx_resolve_wait(dev, task);
 
   nnx_term(dev);
-
 }
 
-void execute_nnx_layer(void *args) {
+void execute_nnx_layer(void *args)
+{
   nnx_task_t task;
   task_prepare(&task);
   task_execute(&task);

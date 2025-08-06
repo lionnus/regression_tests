@@ -18,7 +18,7 @@
 #define WEIGHT_CHANNEL_IN (1)
 #define WEIGHT_CHANNEL_OUT (67)
 #define WEIGHT_BITS (8)
-#define WEIGHT_OFFSET (-128)
+#define WEIGHT_OFFSET (7)
 
 #define SCALE_BITS (8)
 
